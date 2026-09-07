@@ -187,7 +187,7 @@ class ContextualRecallEvaluator:
             question="What caused the deployment failure?",
             retrieved_docs=[
                 "Deployment d-123 failed with database timeout on port 5432",
-                "SPICE refresh completed successfully for dataset ds-456",
+                "Cache refresh completed successfully for dataset ds-456",
                 "Deployment failed at step 4 — connection pool limit reached",
             ],
         )

@@ -75,7 +75,7 @@ def test_relevant_docs_pass():
         retrieved_docs=[
             "deployment failure database timeout",
             "deployment failure connection pool",
-            "SPICE refresh success",
+            "cache refresh success",
         ],
     )
     assert result.passed
