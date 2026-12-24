@@ -324,6 +324,5 @@ MIT
 
 | Repo | What It Is |
 |------|-----------|
-| **[agentic-ops](https://github.com/TushGoel/agentic-ops)** | Full system design: how these pieces fit together in production |
 | **[production-mcp-server](https://github.com/TushGoel/production-mcp-server)** | The MCP governance layer — governed tool access with audit trails |
 | **[agent-eval-framework](https://github.com/TushGoel/agent-eval-framework)** | ← You are here: continuous evaluation and regression detection |
