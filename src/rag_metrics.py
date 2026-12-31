@@ -146,7 +146,7 @@ class FaithfulnessEvaluator:
     A faithful answer only uses information present in the context — it doesn't
     add facts the context doesn't support (hallucination).
 
-    Implementation: word overlap between answer and context. For production,
+    Implementation: word overlap between answer and context. For stronger checks,
     replace with an LLM-as-judge that checks each factual claim.
 
     Usage:
@@ -187,7 +187,7 @@ class ContextualRecallEvaluator:
             question="What caused the deployment failure?",
             retrieved_docs=[
                 "Deployment d-123 failed with database timeout on port 5432",
-                "Cache refresh completed successfully for dataset ds-456",
+                "Nightly backup completed successfully for volume vol-456",
                 "Deployment failed at step 4 — connection pool limit reached",
             ],
         )

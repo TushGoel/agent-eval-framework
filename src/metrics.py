@@ -1,5 +1,6 @@
-"""Core metrics for measuring agent quality in production."""
+"""Core metrics for measuring agent quality."""
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,7 +30,7 @@ class MetricSummary:
     def __str__(self) -> str:
         return (
             f"Accuracy: {self.accuracy:.1%} ({self.passed}/{self.total}) | "
-            f"Latency p50={self.avg_latency_ms:.0f}ms p95={self.p95_latency_ms:.0f}ms | "
+            f"Latency mean={self.avg_latency_ms:.0f}ms p95={self.p95_latency_ms:.0f}ms | "
             f"Avg tokens: {self.avg_tokens:.0f}"
         )
 
@@ -40,7 +41,7 @@ def compute_summary(results: list[EvalResult]) -> MetricSummary:
 
     passed = sum(1 for r in results if r.passed)
     latencies = sorted(r.latency_ms for r in results)
-    p95_idx = max(0, int(len(latencies) * 0.95) - 1)
+    p95_idx = max(0, math.ceil(len(latencies) * 0.95) - 1)  # nearest rank
 
     return MetricSummary(
         total=len(results),

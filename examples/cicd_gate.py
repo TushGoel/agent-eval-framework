@@ -1,9 +1,9 @@
 """
 LLM evaluation as a CI/CD deployment gate.
 
-Pattern from production: before promoting an agent update to production,
-run a regression eval suite. If accuracy drops below threshold, block
-the deployment — same as a failing unit test blocks a code merge.
+Example: before promoting an agent update, run a regression eval suite.
+If accuracy drops below threshold, exit non-zero so the CI step fails —
+same as a failing unit test blocks a code merge.
 
 This example shows how to wire agent-eval-framework into a CI/CD pipeline:
   1. Retrieve baseline metrics from the last good deployment
@@ -11,11 +11,14 @@ This example shows how to wire agent-eval-framework into a CI/CD pipeline:
   3. Compare with RegressionDetector
   4. Exit 1 (block deployment) if regression detected
 
-In production, this runs as a Step Functions Lambda step in the deployment
-pipeline — after integration tests, before promotion to production.
+Example: could run as a CI step, after integration tests and before promotion.
 
-Usage (in CI/CD pipeline):
-    python examples/cicd_gate.py --agent-version 1.4.2 --suite triage-accuracy
+Baselines are held in memory by RegressionDetector, so each run of this
+script starts with no baseline and exits 2. A real gate needs to load the
+previous baseline (set_baseline) from storage you provide.
+
+Usage (from the repo root; takes no arguments):
+    PYTHONPATH=. python examples/cicd_gate.py
 
 Exit codes:
     0 — eval passed, safe to deploy
@@ -34,15 +37,15 @@ from src.regression import RegressionDetector
 def triage_agent(incident_type: str, error_message: str) -> str:
     """Stub: replace with your actual agent function."""
     known_patterns = {
-        "ThrottlingException": "Tier 1 — platform throttling, retry after 5 minutes",
-        "DataSetNotFoundException": "Tier 2 — builder error, dataset ID invalid",
-        "FilterGroupNotFoundException": "Tier 2 — builder error, filter group missing",
-        "TimeoutError": "Tier 1 — platform timeout, retry deployment",
+        "ThrottlingException": "transient — rate limited, retry with backoff",
+        "ResourceNotFoundException": "config error — referenced resource does not exist",
+        "ValidationException": "config error — invalid request parameter",
+        "TimeoutError": "transient — timed out, retry the deployment",
     }
     for pattern, classification in known_patterns.items():
         if pattern in error_message:
             return classification
-    return "Tier 3 — unknown pattern, escalate to human"
+    return "unknown — escalate to a human"
 
 
 # ── Eval suite definition ─────────────────────────────────────────────────────
@@ -51,11 +54,11 @@ def build_triage_suite() -> EvalSuite:
     suite = EvalSuite(name="triage-accuracy", version="1.0")
 
     cases = [
-        ("ThrottlingException on step 4", "Tier 1 — platform throttling, retry after 5 minutes"),
-        ("DataSetNotFoundException: ds-abc not found", "Tier 2 — builder error, dataset ID invalid"),
-        ("FilterGroupNotFoundException in dashboard", "Tier 2 — builder error, filter group missing"),
-        ("TimeoutError after 900 seconds", "Tier 1 — platform timeout, retry deployment"),
-        ("Unrecognized error XYZ-999", "Tier 3 — unknown pattern, escalate to human"),
+        ("ThrottlingException on step 4", "transient — rate limited, retry with backoff"),
+        ("ResourceNotFoundException: res-abc not found", "config error — referenced resource does not exist"),
+        ("ValidationException: parameter 'region' is invalid", "config error — invalid request parameter"),
+        ("TimeoutError after 900 seconds", "transient — timed out, retry the deployment"),
+        ("Unrecognized error XYZ-999", "unknown — escalate to a human"),
     ]
 
     for i, (error_msg, expected) in enumerate(cases):
@@ -77,10 +80,10 @@ def run_cicd_gate(
     """
     Run the eval gate. Returns exit code.
 
-    In production:
-    - Load baseline from DynamoDB (last deployed version's metrics)
-    - Store new baseline in DynamoDB on success
-    - Emit metrics to CloudWatch for dashboard
+    Not included here (add for a real gate):
+    - Load the baseline from persistent storage (last deployed version's metrics)
+    - Store the new baseline on success
+    - Emit metrics to your metrics backend
     """
     suite = build_triage_suite()
     evaluator = Evaluator()

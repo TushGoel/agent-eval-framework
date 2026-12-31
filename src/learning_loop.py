@@ -1,7 +1,7 @@
 """
 Learning loop — accumulate corrections, validate, promote to classifier.
 
-Pattern from production: raw agent corrections accumulate in a staging area.
+Pattern: raw agent corrections accumulate in a staging area.
 Once a correction is confirmed across N independent evaluations, it graduates
 to the classifier as a new rule. This prevents premature codification of
 one-off errors as permanent patterns.

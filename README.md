@@ -3,11 +3,11 @@
 ![CI](https://github.com/TushGoel/agent-eval-framework/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
-![Tests](https://img.shields.io/badge/tests-50%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-52%20passing-brightgreen)
 
-Production-grade evaluation framework for LLM agents — accuracy measurement, regression detection, and continuous quality signals.
+An evaluation library for LLM agents: accuracy, baseline regression checks, staged learning loop; baselines in memory.
 
-Most agent eval tools are built for research benchmarks. This library is built for production: run evals on every agent update, catch regressions before they ship, and give teams the signal they need to decide whether a new model or prompt change is safe to deploy.
+Run a suite of test cases against an agent function, summarise accuracy and latency, compare the result with a stored baseline, and accumulate corrections that are promoted only after repeated confirmation. Also includes a parallel runner, a flaky-case detector, and simple RAG and agentic (tool/plan) metrics.
 
 ---
 
@@ -16,8 +16,8 @@ Most agent eval tools are built for research benchmarks. This library is built f
 | | |
 |---|---|
 | **Problem** | Teams ship agent updates (new model, new prompt, new tools) with no systematic way to know if the agent got better or worse. Silent regressions reach users. |
-| **Solution** | A continuous evaluation loop: define test cases once, run them on every agent update, compare against baseline, and block deploys when quality drops. |
-| **Impact** | Catch regressions before they ship. Give every agent a quality score. Build confidence to iterate fast without breaking production. |
+| **Solution** | Define test cases once, run them on every agent update, compare against a baseline, and return a `RegressionReport` that a CI step can use to fail the build. |
+| **Result** | Each agent update gets an accuracy score and a pass/fail regression check against the previous run. |
 
 ---
 
@@ -31,19 +31,30 @@ graph LR
 
     subgraph Evaluate
         B[🤖 Agent Function<br/>any callable] --> C[⚙️ Evaluator<br/>runs agent vs suite]
-        C --> D[📊 EvalResult × N<br/>passed · failed · latency · tokens]
-        D --> E[📈 MetricSummary<br/>accuracy · p95 latency · avg tokens]
+        B --> PE[⚡ ParallelEvaluator<br/>thread pool]
+        B --> FD[🎲 FlakyDetector<br/>N runs per case]
+        C --> D[📊 EvalResult × N<br/>passed · failed · latency]
+        PE --> D
+        D --> E[📈 MetricSummary<br/>accuracy · mean / p95 latency]
     end
 
     subgraph Gate
-        E --> F{🔍 Regression Detector<br/>current vs baseline}
-        F -->|accuracy drop > 5pp<br/>OR latency > budget| G[🚫 Block Deploy]
-        F -->|within thresholds| H[✅ Ship]
+        E --> F{🔍 RegressionDetector<br/>current vs in-memory baseline}
+        F -->|accuracy drop > 5pp<br/>OR p95 latency > budget| G[RegressionReport<br/>has_regression=True]
+        F -->|within thresholds| H[RegressionReport<br/>has_regression=False]
         F -->|first run| I[📌 Set Baseline]
+        G --> CI[examples/cicd_gate.py<br/>exits non-zero]
     end
 
     A --> C
+    A --> PE
+    A --> FD
+    R[🗂️ SuiteRegistry<br/>enroll · get latest]
+    L[🔁 LearningLoop<br/>candidate → confirmed → promoted]
+    M[🧪 RAG + agentic metrics<br/>relevancy · faithfulness · recall<br/>tool correctness · plan adherence]
 ```
+
+`SuiteRegistry`, `LearningLoop`, and the RAG/agentic evaluators are standalone: they are not called by `Evaluator` or `RegressionDetector`. The caller wires them in (see the learning-loop CI example below).
 
 ---
 
@@ -52,20 +63,25 @@ graph LR
 | Layer | Component | What It Does |
 |-------|-----------|-------------|
 | **Definition** | `EvalSuite` | Named, versioned collection of test cases with a pluggable judge function |
+| **Registry** | `SuiteRegistry` | Enroll suites by `name@version`; `get(name)` returns the last version in string sort order |
 | **Execution** | `Evaluator` | Runs any callable agent against a suite, captures pass/fail + latency per case |
-| **Measurement** | `MetricSummary` | Accuracy, p50/p95 latency, token usage across all cases |
-| **Gating** | `RegressionDetector` | Compares current run to baseline; blocks when quality drops below threshold |
+| **Execution** | `ParallelEvaluator` | Same, with a thread pool; calls `agent(case.input)` (one dict argument, unlike `Evaluator`) |
+| **Stability** | `FlakyDetector` | Runs each case N times; `flaky_case_ids()` lists cases that both passed and failed |
+| **Measurement** | `MetricSummary` | Accuracy, mean and p95 (nearest-rank) latency. `avg_tokens` is always 0 from `Evaluator`, which does not fill `tokens_used` |
+| **Gating** | `RegressionDetector` | Compares current run to an in-memory baseline; returns a `RegressionReport` with `has_regression` |
 | **Quality Signal** | `EvalResult` | Per-case output: expected vs actual, pass/fail, latency, error details |
-| **Self-improvement** | `LearningLoop` | Accumulate corrections → validate across N runs → promote to classifier |
+| **RAG metrics** | `AnswerRelevancyEvaluator`, `FaithfulnessEvaluator`, `ContextualRecallEvaluator` | TF-IDF / word-overlap scores, no LLM judge |
+| **Agentic metrics** | `ToolCorrectnessEvaluator`, `PlanAdherenceEvaluator` | Compare the tools an agent called and the steps it took with the expected ones |
+| **Self-improvement** | `LearningLoop` | Accumulate corrections → validate across N runs → export promoted ones as Markdown |
 
 ---
 
-## Regression Detection in Action
+## Regression Detection in Action (illustrative)
 
 ```
 Agent v1 (baseline):   Accuracy: 94.0% | p95: 380ms  → ✅ Ship
 Agent v2 (new prompt): Accuracy: 96.0% | p95: 290ms  → ✅ Ship (improvement)
-Agent v3 (new model):  Accuracy: 81.0% | p95: 420ms  → 🚫 BLOCK
+Agent v3 (new model):  Accuracy: 81.0% | p95: 420ms  → 🚫 has_regression=True
                        Accuracy dropped 13.0% (threshold: 5.0%)
 ```
 
@@ -86,7 +102,7 @@ Define EvalSuite            Run Evaluator           Check Regression
 (cases + judge fn)    →    (agent vs suite)    →    (current vs baseline)
        │                         │                         │
   EvalCase × N             EvalResult × N           RegressionReport
-  expected output          passed/failed             block or ship
+  expected output          passed/failed             has_regression
   risk tags                latency per case
 ```
 
@@ -96,6 +112,12 @@ Define EvalSuite            Run Evaluator           Check Regression
 from src.suite import EvalSuite, EvalCase
 from src.evaluator import Evaluator
 from src.regression import RegressionDetector
+
+def my_agent(incident: str) -> str:
+    # call your LLM here; this stub is used for the output shown below
+    if "down" in incident:
+        return "sev1"
+    return "sev2" if "latency" in incident else "sev3"
 
 # 1. Define your eval suite
 suite = EvalSuite(name="triage-agent", version="1.0")
@@ -107,7 +129,7 @@ suite.add_case(EvalCase("c3", {"incident": "Minor config drift"}, "sev3"))
 evaluator = Evaluator()
 results, summary = evaluator.run(my_agent, suite)
 print(summary)
-# Accuracy: 100.0% (3/3) | Latency p50=120ms p95=180ms | Avg tokens: 245
+# Accuracy: 100.0% (3/3) | Latency mean=0ms p95=0ms | Avg tokens: 0
 
 # 3. Detect regressions before shipping
 detector = RegressionDetector(accuracy_drop_threshold=0.05)
@@ -133,9 +155,10 @@ suite = EvalSuite(
 
 ### Evaluator
 
-Runs any callable agent against a suite. Agents are plain Python functions — no SDK lock-in:
+Runs any callable agent against a suite. Agents are plain Python functions — no SDK lock-in. `Evaluator` calls `agent(**case.input)`, so the parameter names must match the keys of each case's `input` dict:
 
 ```python
+# For cases like EvalCase("c1", {"query": "...", "context": "..."}, "expected")
 def my_agent(query: str, context: str) -> str:
     # call your LLM here
     ...
@@ -143,7 +166,7 @@ def my_agent(query: str, context: str) -> str:
 results, summary = evaluator.run(my_agent, suite)
 ```
 
-Captures: accuracy, per-case pass/fail, latency (ms), error details.
+Captures: accuracy, per-case pass/fail, latency (ms), error details. Token counts are not captured (`tokens_used` stays 0).
 
 ### RegressionDetector
 
@@ -151,22 +174,24 @@ Compares a new eval run to a stored baseline. Configurable thresholds:
 
 ```python
 detector = RegressionDetector(
-    accuracy_drop_threshold=0.05,   # block if accuracy drops >5pp
-    latency_budget_ms=2000,         # block if p95 latency >2s
+    accuracy_drop_threshold=0.05,   # regression if accuracy drops >5pp
+    latency_budget_ms=2000,         # regression if p95 latency >2s
 )
 ```
 
-On first run, the result becomes the baseline automatically.
+On first run, the result becomes the baseline automatically. Baselines are held in memory on the detector instance, so a new process starts with no baseline; to compare across CI runs, persist the previous `MetricSummary` yourself and pass it to `set_baseline()`.
 
 ### MetricSummary
 
 ```
-Accuracy: 94.0% (47/50) | Latency p50=120ms p95=380ms | Avg tokens: 312
+Accuracy: 94.0% (47/50) | Latency mean=120ms p95=380ms | Avg tokens: 0
 ```
+
+(illustrative values) `mean` is the average latency; `p95` is the nearest-rank 95th percentile.
 
 ## The Learning Loop — agents that improve without retraining
 
-The hardest problem in production agent systems: **the agent gets something wrong, you correct it, but the correction lives in your head.** The next session starts fresh.
+A common problem in agent systems: **the agent gets something wrong, you correct it, but the correction lives in your head.** The next session starts fresh.
 
 The `LearningLoop` solves this with a three-stage pipeline:
 
@@ -191,10 +216,13 @@ loop.confirm("timeout-classification")  # run 4 — now CONFIRMED (>= 3 confirma
 # Stage 3: PROMOTED — export to agent context
 loop.promote("timeout-classification")
 print(loop.export_promoted())
+# # Learned Corrections (validated, promoted)
+#
 # ## timeout-classification
-# Problem: Agent classifies database timeouts as 'unknown error'
-# Correction: Connections to port 5432 timing out → classify as 'infrastructure/database'
-# Confidence: 100% (3 confirmations)
+# **Problem:** Agent classifies database timeouts as 'unknown error'
+# **Correction:** Connections to port 5432 timing out → classify as 'infrastructure/database'
+# **Confidence:** 100% (3 confirmations)
+# **Seen in:** triage-case-44
 ```
 
 **Why three stages instead of immediate promotion:**
@@ -206,7 +234,10 @@ The three-stage model requires a pattern to appear in at least `min_confirmation
 **Connecting to the deployment pipeline:**
 
 ```python
-# After every eval run
+import sys
+
+# After every eval run (evaluator, suite, detector and loop set up as above;
+# the detector must already hold a baseline for suite.name)
 results, summary = evaluator.run(agent, suite)
 report = detector.check(suite.name, summary)
 
@@ -214,8 +245,12 @@ if report.has_regression:
     # Record what went wrong
     for case in results:
         if not case.passed:
-            loop.observe(f"failure-{case.case_id}", case.input, case.actual_output)
-    sys.exit(1)  # block deploy
+            loop.observe(
+                f"failure-{case.case_id}",
+                description=f"input={case.input}",
+                correction=f"expected {case.expected!r}, got {case.actual!r}",
+            )
+    sys.exit(1)  # fail the CI step
 
 # Promote confirmed patterns and inject into next agent version
 ready = loop.ready_to_promote()
@@ -232,17 +267,25 @@ knowledge_update = loop.export_promoted()
 ```
 agent-eval-framework/
 ├── src/
-│   ├── suite.py          # EvalSuite, EvalCase, SuiteRegistry
-│   ├── evaluator.py      # Runs agent vs suite, collects EvalResult per case
-│   ├── metrics.py        # MetricSummary, compute_summary
-│   ├── regression.py     # RegressionDetector, RegressionReport
-│   └── learning_loop.py  # LearningLoop: accumulate → validate → promote
+│   ├── suite.py           # EvalSuite, EvalCase, SuiteRegistry
+│   ├── evaluator.py       # Runs agent vs suite, collects EvalResult per case
+│   ├── parallel_runner.py # ParallelEvaluator, FlakyDetector
+│   ├── metrics.py         # EvalResult, MetricSummary, compute_summary
+│   ├── regression.py      # RegressionDetector, RegressionReport
+│   ├── rag_metrics.py     # Answer relevancy, faithfulness, contextual recall
+│   ├── agentic_metrics.py # Tool correctness, plan adherence
+│   └── learning_loop.py   # LearningLoop: accumulate → validate → promote
 ├── tests/
-│   ├── test_evaluator.py      # 4 tests: pass, partial, exception, latency
-│   ├── test_regression.py     # 5 tests: baseline, regression, latency, improvement
-│   └── test_learning_loop.py  # 12 tests: stages, promotion, rejection, confidence, export
+│   ├── test_evaluator.py
+│   ├── test_metrics.py
+│   ├── test_parallel_runner.py
+│   ├── test_regression.py
+│   ├── test_rag_metrics.py
+│   ├── test_agentic_metrics.py
+│   └── test_learning_loop.py
 └── examples/
-    └── basic_eval.py   # Triage agent with regression simulation
+    ├── basic_eval.py   # Triage agent with regression simulation
+    └── cicd_gate.py    # Eval as a CI step: exit 1 on regression, 2 on first run
 ```
 
 ## Running Tests
@@ -256,7 +299,7 @@ pytest tests/ -v
 
 ### 1. Three-stage learning vs immediate promotion
 
-Immediate promotion (observe → promote) is simpler but dangerous in production. A single eval run can produce false corrections:
+Immediate promotion (observe → promote) is simpler but risky. A single eval run can produce false corrections:
 - Test data that was mislabeled
 - Model variance on a specific input
 - An edge case that conflicts with the common case
@@ -289,12 +332,15 @@ Add an eval step to your deployment pipeline:
 
 ```python
 # In your CI pipeline — runs before every agent deployment
+import sys
+
 results, summary = evaluator.run(new_agent_version, suite)
 report = detector.check(suite.name, summary)
 if report.has_regression:
-    # Block the deployment
-    sys.exit(1)
+    sys.exit(1)  # a non-zero exit fails the CI step
 ```
+
+`examples/cicd_gate.py` is a runnable version (`PYTHONPATH=. python examples/cicd_gate.py`). Because baselines are in memory, it reports a first run and exits 2 every time unless you load a stored baseline.
 
 ## Extending the Judge
 

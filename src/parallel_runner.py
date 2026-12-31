@@ -1,7 +1,7 @@
 """
 Parallel eval runner and flaky test detector.
 
-Production agents are non-deterministic: the same input can produce different
+LLM agents are non-deterministic: the same input can produce different
 outputs on different runs. Standard eval frameworks run each case once — which
 means non-deterministic failures look like real regressions, and non-deterministic
 passes hide real bugs.
@@ -12,8 +12,8 @@ This module adds two capabilities:
    At 100 test cases × 500ms each, sequential = 50s. Parallel = ~500ms.
 
 2. FlakyDetector — runs each case N times and marks it flaky if it passes some
-   runs and fails others. Flaky cases are excluded from regression gating until
-   they're stabilized.
+   runs and fails others. flaky_case_ids() lists them so the caller can exclude
+   them from regression gating (not done automatically).
 """
 
 from __future__ import annotations
